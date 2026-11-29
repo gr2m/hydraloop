@@ -36,6 +36,8 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // `npm run dev` serves the app at http://h600.localhost:3000
+  allowedDevOrigins: ["h600.localhost"],
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

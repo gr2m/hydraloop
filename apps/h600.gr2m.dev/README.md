@@ -156,7 +156,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000 and sign in with your HDM account (username, password, and the one-time code if your account uses two-factor authentication). The token is stored in an httpOnly cookie and never reaches browser JavaScript (but see [Live updates](#live-updates) for the device token).
+Open http://h600.localhost:3000 and sign in with your HDM account (username, password, and the one-time code if your account uses two-factor authentication). The token is stored in an httpOnly cookie and never reaches browser JavaScript (but see [Live updates](#live-updates) for the device token).
 
 HDM tokens expire after 30 minutes. [`proxy.ts`](proxy.ts) exchanges the token for a new one (`root.auth.refreshToken()`, no new one-time code needed) on any request within 10 minutes of its expiry, and open pages ping the server every 4 minutes. So you stay signed in as long as a page of the app is open, also in a background tab. After all pages were closed for more than 30 minutes, you need to sign in again.
 

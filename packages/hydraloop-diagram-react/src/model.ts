@@ -416,19 +416,17 @@ export function routineAt(
 ) {
   let current: RoutineEvent | undefined;
   let start: number | undefined;
-  let lastIncoming: number | undefined;
   let lastTransfer: number | undefined;
   for (const r of ds.routines) {
     if (r.t > t) break;
     if (r.side !== side) continue;
     if (!current || current.name !== r.name) {
       start = r.t;
-      if (r.name === "INCOMING_WATER") lastIncoming = r.t;
       if (r.name === "TRANSFER") lastTransfer = r.t;
     }
     current = r;
   }
-  return { current, start, lastIncoming, lastTransfer };
+  return { current, start, lastTransfer };
 }
 
 export function stateAt(ds: Dataset, t: number): DeviceState {
@@ -472,12 +470,11 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
       (b.open ? t <= b.end : t < b.end),
   );
 
+  const segments = valveRoutineSegments(ds);
+  /** Trains with reported incoming water while the A/B valve selects the other */
+  const incomingElsewhere = new Set<Side>();
   const train = (side: Side): TrainState => {
-    const { current, start, lastIncoming, lastTransfer } = routineAt(
-      ds,
-      side,
-      t,
-    );
+    const { current, start, lastTransfer } = routineAt(ds, side, t);
     if (current) routine[side] = current;
     const waste = io[sideIo("waste_clean_tank", side)];
     const transfer = io[sideIo("transfer_path", side)];
@@ -505,7 +502,7 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
     const behaviors = active.filter((b) => b.side === side);
     const base = {
       side,
-      lastIncoming,
+      lastIncoming: lastIncomingWater(segments, side, t),
       lastTransfer,
       evidence,
       t2ToT1,
@@ -536,6 +533,28 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
           .join(". "),
         confidence: "valve",
         since: (draining ? waste : transfer)?.since,
+      };
+    }
+    // HDM runs INCOMING_WATER and the SKIM_LEVEL_DETERMINATION after it on
+    // both trains, but greywater only enters the train the A/B valve selects
+    const segment = segments.find(
+      (s) =>
+        s.side === side &&
+        s.start <= t &&
+        (t < s.end || (s.open && t === s.end)),
+    );
+    if (current && segment?.valve && routinePhase(current.name) !== "idle") {
+      if (routinePhase(current.name) === "receiving") {
+        incomingElsewhere.add(side);
+      }
+      return {
+        ...base,
+        evidence: [...evidence, `A/B valve set to ${segment.valve}`],
+        phase: "idle",
+        label: PHASE_LABELS.idle,
+        detail: `HDM routine: ${routineText}`,
+        confidence: "valve",
+        since: segment.start,
       };
     }
     if (current) {
@@ -648,7 +667,7 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
   // So incoming water on either side goes to the train of the A/B valve.
   const filling = fillingTrain(ds, t);
   const incoming = (["A", "B"] as Side[]).filter(
-    (s) => trains[s].phase === "receiving",
+    (s) => trains[s].phase === "receiving" || incomingElsewhere.has(s),
   );
   if (filling && incoming.length > 0) {
     const other: Side = filling === "A" ? "B" : "A";
@@ -656,6 +675,7 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
       trains[other] = {
         ...trains[other],
         phase: "idle",
+        label: PHASE_LABELS.idle,
         confidence: "valve",
         evidence: [...trains[other].evidence, `A/B valve set to ${filling}`],
       };
@@ -694,6 +714,123 @@ export function stateAt(ds: Dataset, t: number): DeviceState {
     systemBehaviors,
     room: roomAt(ds, t),
   };
+}
+
+// ── Routine segments ───────────────────────────────────────────────────────
+
+export type RoutineSegment = Interval & {
+  side: RoutineSide;
+  name: string;
+  phase: TrainPhase;
+  /** Sub-states in order, with their start time */
+  states: { t: number; state: string }[];
+};
+
+/** Routines as intervals per side. Consecutive sub-states are merged. */
+export function routineSegments(ds: Dataset): RoutineSegment[] {
+  const result: RoutineSegment[] = [];
+  const open = new Map<RoutineSide, RoutineSegment>();
+  for (const r of ds.routines) {
+    if (r.t > ds.until) break;
+    const current = open.get(r.side);
+    if (current && current.name === r.name) {
+      current.states.push({ t: r.t, state: r.state });
+      continue;
+    }
+    if (current) {
+      current.end = r.t;
+      current.open = false;
+      result.push(current);
+    }
+    open.set(r.side, {
+      side: r.side,
+      name: r.name,
+      phase: routinePhase(r.name),
+      start: r.t,
+      end: ds.until,
+      open: true,
+      clipped: r.t < ds.from,
+      states: [{ t: r.t, state: r.state }],
+    });
+  }
+  result.push(...open.values());
+  return result
+    .filter((s) => s.end > ds.from)
+    .map((s) => ({ ...s, start: Math.max(s.start, ds.from) }))
+    .sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Routine segments where STANDBY, INCOMING_WATER and SKIM_LEVEL_DETERMINATION
+ * are split at A/B valve switches. The parts while the valve selects the other
+ * train get `valve` set to that train, as no greywater enters, and get the
+ * "idle" phase (see `stateAt`). The firmware runs INCOMING_WATER and the
+ * SKIM_LEVEL_DETERMINATION after it on both trains, but on the train that
+ * takes no water it only closes the release air valve again. Unless it checks
+ * the level of a full train (FIND_HIGHEST_WATER_POINT), which starts filth
+ * removal.
+ */
+const VALVE_ROUTINES = new Set([
+  "STANDBY",
+  "INCOMING_WATER",
+  "SKIM_LEVEL_DETERMINATION",
+]);
+
+export type ValveRoutineSegment = RoutineSegment & {
+  /** The train the A/B valve selects instead, so this train takes no water */
+  valve?: Side;
+};
+
+export function valveRoutineSegments(ds: Dataset): ValveRoutineSegment[] {
+  const switches = (ds.io[IO.abSelector] ?? []).map((p) => p.t);
+  return routineSegments(ds).flatMap((s) => {
+    if (!VALVE_ROUTINES.has(s.name) || s.side === "SYSTEM") return [s];
+    if (s.states.some((x) => x.state === "FIND_HIGHEST_WATER_POINT")) {
+      return [s];
+    }
+    const cuts = [s.start, ...switches.filter((t) => t > s.start && t < s.end)];
+    const parts: ValveRoutineSegment[] = [];
+    cuts.forEach((start, i) => {
+      const end = cuts[i + 1] ?? s.end;
+      const filling = fillingTrain(ds, start);
+      const valve = filling && filling !== s.side ? filling : undefined;
+      const last = parts[parts.length - 1];
+      if (last && last.valve === valve) {
+        last.end = end;
+        return;
+      }
+      parts.push({
+        ...s,
+        start,
+        end,
+        open: s.open && end === s.end,
+        phase: valve ? "idle" : s.phase,
+        valve,
+      });
+    });
+    return parts;
+  });
+}
+
+/**
+ * When greywater last entered `side` before `t`: the start of the latest
+ * INCOMING_WATER the A/B valve sent to it. That is either the train's own
+ * INCOMING_WATER while the valve selects it, or the other train's while the
+ * valve selects this one, as HDM sometimes only reports it for the train the
+ * valve doesn't select.
+ */
+export function lastIncomingWater(
+  segments: ValveRoutineSegment[],
+  side: Side,
+  t: number,
+): number | undefined {
+  let last: number | undefined;
+  for (const s of segments) {
+    if (s.start > t) break;
+    if (s.name !== "INCOMING_WATER" || s.side === "SYSTEM") continue;
+    if ((s.valve ?? s.side) === side) last = s.start;
+  }
+  return last;
 }
 
 // ── Room for greywater ─────────────────────────────────────────────────────
