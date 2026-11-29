@@ -192,6 +192,54 @@ describe("stateAt", () => {
     expect(state.room.filling).toBe("B");
   });
 
+  test("incoming water on the train the A/B valve doesn't select", () => {
+    const ds = dataset({
+      routines: [
+        routine(0, "A", "STANDBY"),
+        routine(0, "B", "STANDBY"),
+        routine(30, "A", "INCOMING_WATER", "DETECT_INCOMING_WATER"),
+        routine(30, "B", "INCOMING_WATER", "DETECT_INCOMING_WATER"),
+      ],
+      io: { [IO.abSelector]: io([0, 1]), [IO.bypass]: io([0, 0]) },
+    });
+    const { trains } = stateAt(ds, T0 + 32 * MINUTE);
+    expect(trains.A).toMatchObject({
+      phase: "idle",
+      label: "Standby",
+      detail: "HDM routine: Incoming water · Detect incoming water",
+      confidence: "valve",
+      since: T0 + 30 * MINUTE,
+      lastIncoming: undefined,
+    });
+    expect(trains.A.evidence).toContain("A/B valve set to B");
+    expect(trains.B).toMatchObject({
+      phase: "receiving",
+      label: "Incoming water",
+      since: T0 + 30 * MINUTE,
+      lastIncoming: T0 + 30 * MINUTE,
+    });
+  });
+
+  test("incoming water only reported for the other train", () => {
+    const ds = dataset({
+      routines: [
+        routine(0, "B", "STANDBY"),
+        routine(30, "A", "INCOMING_WATER"),
+      ],
+      io: { [IO.abSelector]: io([0, 1]), [IO.bypass]: io([0, 0]) },
+    });
+    const state = stateAt(ds, T0 + 32 * MINUTE);
+    expect(state.inlet.receiving).toEqual(["B"]);
+    expect(state.trains.A).toMatchObject({
+      phase: "idle",
+      lastIncoming: undefined,
+    });
+    expect(state.trains.B).toMatchObject({
+      phase: "receiving",
+      lastIncoming: T0 + 30 * MINUTE,
+    });
+  });
+
   test("supply from backup water", () => {
     const ds = dataset({
       io: {

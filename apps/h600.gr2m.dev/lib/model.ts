@@ -6,14 +6,13 @@
 
 import {
   caption,
-  fillingTrain,
   humanize,
   IO,
   onIntervals,
   OTHER_BEHAVIORS,
   roomAt,
   routineAt,
-  routinePhase,
+  routineSegments,
   sideIo,
   SKIM_STATES,
   TANK_CAPACITY,
@@ -27,7 +26,6 @@ import {
   type RoutineSide,
   type Side,
   type TankId,
-  type TrainPhase,
 } from "hydraloop-diagram-react/model";
 
 export * from "hydraloop-diagram-react/model";
@@ -320,97 +318,6 @@ export function latestSample(ds: Dataset) {
 }
 
 // ── Intervals and events ───────────────────────────────────────────────────
-
-export type RoutineSegment = Interval & {
-  side: RoutineSide;
-  name: string;
-  phase: TrainPhase;
-  /** Sub-states in order, with their start time */
-  states: { t: number; state: string }[];
-};
-
-/** Routines as intervals per side. Consecutive sub-states are merged. */
-export function routineSegments(ds: Dataset): RoutineSegment[] {
-  const result: RoutineSegment[] = [];
-  const open = new Map<RoutineSide, RoutineSegment>();
-  for (const r of ds.routines) {
-    if (r.t > ds.until) break;
-    const current = open.get(r.side);
-    if (current && current.name === r.name) {
-      current.states.push({ t: r.t, state: r.state });
-      continue;
-    }
-    if (current) {
-      current.end = r.t;
-      current.open = false;
-      result.push(current);
-    }
-    open.set(r.side, {
-      side: r.side,
-      name: r.name,
-      phase: routinePhase(r.name),
-      start: r.t,
-      end: ds.until,
-      open: true,
-      clipped: r.t < ds.from,
-      states: [{ t: r.t, state: r.state }],
-    });
-  }
-  result.push(...open.values());
-  return result
-    .filter((s) => s.end > ds.from)
-    .map((s) => ({ ...s, start: Math.max(s.start, ds.from) }))
-    .sort((a, b) => a.start - b.start);
-}
-
-/**
- * Routine segments where STANDBY, INCOMING_WATER and SKIM_LEVEL_DETERMINATION
- * are split at A/B valve switches. The parts while the valve selects the other
- * train get `valve` set to that train, as no greywater enters, and get the
- * "idle" phase (see `stateAt`). The firmware runs INCOMING_WATER and the
- * SKIM_LEVEL_DETERMINATION after it on both trains, but on the train that
- * takes no water it only closes the release air valve again. Unless it checks
- * the level of a full train (FIND_HIGHEST_WATER_POINT), which starts filth
- * removal.
- */
-const VALVE_ROUTINES = new Set([
-  "STANDBY",
-  "INCOMING_WATER",
-  "SKIM_LEVEL_DETERMINATION",
-]);
-
-export function valveRoutineSegments(
-  ds: Dataset,
-): (RoutineSegment & { valve?: Side })[] {
-  const switches = (ds.io[IO.abSelector] ?? []).map((p) => p.t);
-  return routineSegments(ds).flatMap((s) => {
-    if (!VALVE_ROUTINES.has(s.name) || s.side === "SYSTEM") return [s];
-    if (s.states.some((x) => x.state === "FIND_HIGHEST_WATER_POINT")) {
-      return [s];
-    }
-    const cuts = [s.start, ...switches.filter((t) => t > s.start && t < s.end)];
-    const parts: (RoutineSegment & { valve?: Side })[] = [];
-    cuts.forEach((start, i) => {
-      const end = cuts[i + 1] ?? s.end;
-      const filling = fillingTrain(ds, start);
-      const valve = filling && filling !== s.side ? filling : undefined;
-      const last = parts[parts.length - 1];
-      if (last && last.valve === valve) {
-        last.end = end;
-        return;
-      }
-      parts.push({
-        ...s,
-        start,
-        end,
-        open: s.open && end === s.end,
-        phase: valve ? "idle" : s.phase,
-        valve,
-      });
-    });
-    return parts;
-  });
-}
 
 export type DeviceEvent = {
   /**

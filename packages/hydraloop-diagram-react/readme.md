@@ -62,6 +62,7 @@ Times in the tooltips use the runtime's locale and time zone. As they can differ
 
 - `stateAt(dataset, t)`: the `DeviceState` at time `t` (milliseconds since epoch): tank levels and trends, IO values, the phase of each train and how it was determined, T3, T4, the supply of the outlets, and `room`.
 - `roomAt(dataset, t)`: how many liters of greywater the H600 can take before they are bypassed to the sewer.
+- `valveRoutineSegments(dataset)`: the routines of each side as intervals (`routineSegments(dataset)`), split where the A/B valve switches. HDM runs `INCOMING_WATER` and the `SKIM_LEVEL_DETERMINATION` after it on both trains, but greywater only enters the train the valve selects. The parts of the other train have `valve` set to the selected train. `lastIncomingWater(segments, side, t)` is when greywater last entered a train. `stateAt()` uses both.
 - `routineAt(dataset, side, t)`, `fillingTrain(dataset, t)`, `isScheduledRestart(dataset, interval)`, `ventedLevels(dataset, side)`, `onIntervals(points, from, until)`, `stepAt(points, t)`, `valueAt(points, t)`
 - `IO`: the names of the IO signals with known roles. `sideIo(name, side)` adds the `_b` suffix of train B.
 - `caption(captions, name)`, `humanize(text)`, `capacityNote(level)`: labels
