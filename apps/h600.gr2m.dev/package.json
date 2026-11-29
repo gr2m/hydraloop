@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "predev": "npm run build --prefix ../../packages/hydraloop-diagram-react",
-    "dev": "next dev",
+    "dev": "next dev --hostname h600.localhost",
     "prebuild": "npm run build --prefix ../../packages/hydraloop-diagram-react",
     "build": "next build",
     "start": "next start"
